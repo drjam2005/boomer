@@ -88,6 +88,21 @@ type Flashlight = object
 const
   INITIAL_FL_DELTA_RADIUS = 250.0
   FL_DELTA_RADIUS_DECELERATION = 10.0
+  EXIT_ZOOM_DURATION = 0.35
+
+proc smoothstep(edge0, edge1, x: float32): float32 =
+  let t = min(1.0'f32, max(0.0'f32, (x - edge0) / (edge1 - edge0)))
+  t * t * (3.0'f32 - 2.0'f32 * t)
+
+proc mix(a, b, t: float32): float32 =
+  a * (1.0'f32 - t) + b * t
+
+proc mix(a, b: Vec2f, t: float32): Vec2f =
+  vec2(mix(a.x, b.x, t), mix(a.y, b.y, t))
+
+proc fitScale(image: PXImage, windowSize: Vec2f): float32 =
+  min(windowSize.x / image.width.float32,
+      windowSize.y / image.height.float32)
 
 proc update(flashlight: var Flashlight, dt: float32) =
   if abs(flashlight.deltaRadius) > 1.0:
@@ -430,7 +445,25 @@ proc main() =
     flashlight = Flashlight(
       isEnabled: false,
       radius: 200.0)
+    flashlightToggled = false
+    flashlightShiftHeld = false
     mirror = false
+    closing = false
+    exitProgress = 0.0'f32
+    exitStartScale = 1.0'f32
+    exitStartPosition = vec2(0.0'f32, 0.0'f32)
+
+  proc updateFlashlightState() =
+    flashlight.isEnabled = flashlightToggled or flashlightShiftHeld
+
+  proc requestQuit() =
+    if not closing:
+      closing = true
+      exitProgress = 0.0'f32
+      exitStartScale = camera.scale
+      exitStartPosition = camera.position
+      camera.deltaScale = 0.0
+      camera.velocity = vec2(0.0'f32, 0.0'f32)
 
   let dt = 1.0 / rate.float
   var originWindow: Window
@@ -450,15 +483,15 @@ proc main() =
       discard XNextEvent(display, addr xev)
 
       proc scrollUp() =
-        if (xev.xkey.state and ControlMask) > 0.uint32 and flashlight.isEnabled:
-          flashlight.deltaRadius += INITIAL_FL_DELTA_RADIUS
+        if (xev.xkey.state and ShiftMask) > 0.uint32 and flashlight.isEnabled:
+          flashlight.deltaRadius -= INITIAL_FL_DELTA_RADIUS
         else:
           camera.deltaScale += config.scrollSpeed
           camera.scalePivot = mouse.curr
 
       proc scrollDown() =
-        if (xev.xkey.state and ControlMask) > 0.uint32 and flashlight.isEnabled:
-          flashlight.deltaRadius -= INITIAL_FL_DELTA_RADIUS
+        if (xev.xkey.state and ShiftMask) > 0.uint32 and flashlight.isEnabled:
+          flashlight.deltaRadius += INITIAL_FL_DELTA_RADIUS
         else:
           camera.deltaScale -= config.scrollSpeed
           camera.scalePivot = mouse.curr
@@ -483,7 +516,7 @@ proc main() =
 
       of ClientMessage:
         if cast[Atom](xev.xclient.data.l[0]) == wmDeleteMessage:
-          quitting = true
+          requestQuit()
 
       of KeyPress:
         var key = XLookupKeysym(cast[PXKeyEvent](xev.addr), 0)
@@ -497,7 +530,7 @@ proc main() =
           camera.velocity = vec2(0.0'f32, 0.0)
           mirror = false
         of XK_q, XK_Escape:
-          quitting = true
+          requestQuit()
         of XK_r:
           if configFile.len > 0 and fileExists(configFile):
             config = loadConfig(configFile)
@@ -521,8 +554,22 @@ proc main() =
           camera.position[0] += screenshot.image.width.float/camera.scale - 2*(mouse.curr[0]/camera.scale + camera.position[0])
           mirror = not mirror
 
+        of XK_Shift_L, XK_Shift_R:
+          flashlightShiftHeld = true
+          updateFlashlightState()
+
         of XK_f:
-          flashlight.isEnabled = not flashlight.isEnabled
+          flashlightToggled = not flashlightToggled
+          updateFlashlightState()
+        else:
+          discard
+
+      of KeyRelease:
+        var key = XLookupKeysym(cast[PXKeyEvent](xev.addr), 0)
+        case key
+        of XK_Shift_L, XK_Shift_R:
+          flashlightShiftHeld = false
+          updateFlashlightState()
         else:
           discard
 
@@ -546,16 +593,24 @@ proc main() =
       else:
         discard
 
-    camera.update(config, dt, mouse, screenshot.image,
-                  vec2(wa.width.float32, wa.height.float32))
+    let windowSize = vec2(wa.width.float32, wa.height.float32)
+    if not closing:
+      camera.update(config, dt, mouse, screenshot.image, windowSize)
     flashlight.update(dt)
+    if closing:
+      exitProgress = min(1.0'f32, exitProgress + dt.float32 / EXIT_ZOOM_DURATION.float32)
+      let exitEase = smoothstep(0.0'f32, 1.0'f32, exitProgress)
+      camera.scale = mix(exitStartScale, fitScale(screenshot.image, windowSize), exitEase)
+      camera.position = mix(exitStartPosition, vec2(0.0'f32, 0.0'f32), exitEase)
 
     screenshot.image.draw(camera, shaderProgram, vao, texture,
-                          vec2(wa.width.float32, wa.height.float32),
-                          mouse, flashlight, mirror)
+                          windowSize, mouse, flashlight, mirror)
 
     glXSwapBuffers(display, win)
     glFinish()
+
+    if exitProgress >= 1.0'f32:
+      quitting = true
 
     when defined(live):
       screenshot.refresh(display, trackingWindow)

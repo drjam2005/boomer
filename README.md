@@ -48,9 +48,10 @@ This will enable reloading the shaders with `Ctrl+R`. The shader files (`frag.gl
 | <kbd>m</kbd>                              | Mirror the image.                                             |
 | <kbd>Ctrl</kbd> + <kbd>r</kbd>            | Reload the shaders (only for Developer mode)                  |
 | <kbd>f</kbd>                              | Toggle flashlight effect.                                     |
+| <kbd>Shift</kbd>                          | Hold to activate the flashlight effect.                       |
 | Drag with left mouse button               | Move the image around.                                        |
 | Scroll wheel or <kbd>=</kbd>/<kbd>-</kbd> | Zoom in/out.                                                  |
-| <kbd>Ctrl</kbd> + Scroll wheel            | Change the radious of the flaslight.                          |
+| <kbd>Shift</kbd> + Scroll wheel           | Change the radius of the active flashlight.                   |
 
 ## Configuration
 
