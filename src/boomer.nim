@@ -14,7 +14,9 @@ import opengl, opengl/glx
 import la
 import strutils
 import math
+import std/monotimes
 import options
+import times
 
 type Shader = tuple[path, content: string]
 
@@ -88,11 +90,7 @@ type Flashlight = object
 const
   INITIAL_FL_DELTA_RADIUS = 250.0
   FL_DELTA_RADIUS_DECELERATION = 10.0
-  EXIT_ZOOM_DURATION = 0.35
-
-proc smoothstep(edge0, edge1, x: float32): float32 =
-  let t = min(1.0'f32, max(0.0'f32, (x - edge0) / (edge1 - edge0)))
-  t * t * (3.0'f32 - 2.0'f32 * t)
+  EXIT_ZOOM_DURATION = 0.2
 
 proc mix(a, b, t: float32): float32 =
   a * (1.0'f32 - t) + b * t
@@ -138,6 +136,55 @@ proc draw(screenshot: PXImage, camera: Camera, shader, vao, texture: GLuint,
 
   glBindVertexArray(vao)
   glDrawElements(GL_TRIANGLES, count = 6, GL_UNSIGNED_INT, indices = nil)
+
+type Stroke = object
+  points: seq[Vec2f]
+  startScale: float32
+
+proc drawStrokes(strokes: openArray[Stroke], windowSize: Vec2f, camera: Camera,
+                 opacity: float32) =
+  if strokes.len == 0 or opacity <= 0.0:
+    return
+
+  proc vertex(point: Vec2f) =
+    let position = (point - camera.position) * camera.scale + windowSize * 0.5
+    glVertex2f(2.0 * position.x / windowSize.x - 1.0,
+               1.0 - 2.0 * position.y / windowSize.y)
+
+  proc drawStroke(points: openArray[Vec2f], radius: float32) =
+    glBegin(GL_QUADS)
+    for i in 1 ..< points.len:
+      let start = points[i - 1]
+      let finish = points[i]
+      let direction = (finish - start).normalize
+      let normal = vec2(-direction.y, direction.x) * radius
+      vertex(start + normal)
+      vertex(start - normal)
+      vertex(finish - normal)
+      vertex(finish + normal)
+    glEnd()
+
+    const sides = 12
+    for point in points:
+      glBegin(GL_TRIANGLE_FAN)
+      vertex(point)
+      for i in 0 .. sides:
+        let angle = (2.0 * PI / sides.float * i.float).float32
+        vertex(point + vec2(cos(angle), sin(angle)) * radius)
+      glEnd()
+
+  glUseProgram(0)
+  glDisable(GL_TEXTURE_2D)
+  glEnable(GL_BLEND)
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+  glColor4f(0.0, 0.0, 0.0, opacity)
+  for stroke in strokes:
+    drawStroke(stroke.points, 4.0 / stroke.startScale)
+  glColor4f(1.0, 1.0, 1.0, opacity)
+  for stroke in strokes:
+    drawStroke(stroke.points, 2.0 / stroke.startScale)
+  glDisable(GL_BLEND)
+  glEnable(GL_TEXTURE_2D)
 
 proc getCursorPosition(display: PDisplay): Vec2f =
   var root, child: Window
@@ -296,7 +343,8 @@ proc main() =
     var trackingWindow = DefaultRootWindow(display)
 
   var screenConfig = XRRGetScreenInfo(display, DefaultRootWindow(display))
-  let rate = XRRConfigCurrentRate(screenConfig)
+  let reportedRate = XRRConfigCurrentRate(screenConfig)
+  let rate = if reportedRate > 0: reportedRate.int else: 60
   echo "Screen rate: ", rate
 
   let screen = XDefaultScreen(display)
@@ -447,9 +495,11 @@ proc main() =
       radius: 200.0)
     flashlightToggled = false
     flashlightShiftHeld = false
+    strokes: seq[Stroke] = @[]
+    drawing = false
     mirror = false
     closing = false
-    exitProgress = 0.0'f32
+    exitStarted: MonoTime
     exitStartScale = 1.0'f32
     exitStartPosition = vec2(0.0'f32, 0.0'f32)
 
@@ -459,7 +509,7 @@ proc main() =
   proc requestQuit() =
     if not closing:
       closing = true
-      exitProgress = 0.0'f32
+      exitStarted = getMonoTime()
       exitStartScale = camera.scale
       exitStartPosition = camera.position
       camera.deltaScale = 0.0
@@ -477,23 +527,29 @@ proc main() =
     var wa: XWindowAttributes
     discard XGetWindowAttributes(display, win, addr wa)
     glViewport(0, 0, wa.width, wa.height)
+    let windowSize = vec2(wa.width.float32, wa.height.float32)
+
+    proc strokePoint(position: Vec2f): Vec2f =
+      camera.world(position - windowSize * 0.5) + camera.position
 
     var xev: XEvent
     while XPending(display) > 0:
       discard XNextEvent(display, addr xev)
+      if closing:
+        continue
 
       proc scrollUp() =
         if (xev.xkey.state and ShiftMask) > 0.uint32 and flashlight.isEnabled:
           flashlight.deltaRadius -= INITIAL_FL_DELTA_RADIUS
         else:
-          camera.deltaScale += config.scrollSpeed
+          camera.deltaScale += config.scrollSpeed * ZOOM_INPUT_FACTOR
           camera.scalePivot = mouse.curr
 
       proc scrollDown() =
         if (xev.xkey.state and ShiftMask) > 0.uint32 and flashlight.isEnabled:
           flashlight.deltaRadius += INITIAL_FL_DELTA_RADIUS
         else:
-          camera.deltaScale -= config.scrollSpeed
+          camera.deltaScale -= config.scrollSpeed * ZOOM_INPUT_FACTOR
           camera.scalePivot = mouse.curr
 
       case xev.theType
@@ -504,7 +560,11 @@ proc main() =
         mouse.curr = vec2(xev.xmotion.x.float32,
                           xev.xmotion.y.float32)
 
-        if mouse.drag:
+        if drawing:
+          let point = strokePoint(mouse.curr)
+          if point != strokes[^1].points[^1]:
+            strokes[^1].points.add(point)
+        elif mouse.drag:
           let delta = world(camera, mouse.prev) - world(camera, mouse.curr)
           camera.position += delta
           # delta is the distance the mouse traveled in a single
@@ -576,9 +636,18 @@ proc main() =
       of ButtonPress:
         case xev.xbutton.button
         of Button1:
+          if not drawing:
+            mouse.prev = mouse.curr
+            mouse.drag = true
+            camera.velocity = vec2(0.0, 0.0)
+        of Button3:
+          mouse.curr = vec2(xev.xbutton.x.float32, xev.xbutton.y.float32)
           mouse.prev = mouse.curr
-          mouse.drag = true
+          mouse.drag = false
           camera.velocity = vec2(0.0, 0.0)
+          camera.deltaScale = 0.0
+          strokes.add(Stroke(points: @[strokePoint(mouse.curr)], startScale: camera.scale))
+          drawing = true
         of Button4: scrollUp()
         of Button5: scrollDown()
         else:
@@ -588,29 +657,33 @@ proc main() =
         case xev.xbutton.button
         of Button1:
           mouse.drag = false
+        of Button3:
+          drawing = false
         else:
           discard
       else:
         discard
 
-    let windowSize = vec2(wa.width.float32, wa.height.float32)
     if not closing:
       camera.update(config, dt, mouse, screenshot.image, windowSize)
     flashlight.update(dt)
+    var strokeOpacity = 1.0'f32
     if closing:
-      exitProgress = min(1.0'f32, exitProgress + dt.float32 / EXIT_ZOOM_DURATION.float32)
-      let exitEase = smoothstep(0.0'f32, 1.0'f32, exitProgress)
+      let elapsed = (getMonoTime() - exitStarted).inNanoseconds.float / 1_000_000_000.0
+      let exitProgress = min(1.0, elapsed / EXIT_ZOOM_DURATION).float32
+      let remaining = 1.0'f32 - exitProgress
+      let exitEase = 1.0'f32 - remaining * remaining * remaining
+      strokeOpacity = 1.0'f32 - exitEase
       camera.scale = mix(exitStartScale, fitScale(screenshot.image, windowSize), exitEase)
       camera.position = mix(exitStartPosition, vec2(0.0'f32, 0.0'f32), exitEase)
+      quitting = exitProgress >= 1.0'f32
 
     screenshot.image.draw(camera, shaderProgram, vao, texture,
                           windowSize, mouse, flashlight, mirror)
+    drawStrokes(strokes, windowSize, camera, strokeOpacity)
 
     glXSwapBuffers(display, win)
     glFinish()
-
-    if exitProgress >= 1.0'f32:
-      quitting = true
 
     when defined(live):
       screenshot.refresh(display, trackingWindow)

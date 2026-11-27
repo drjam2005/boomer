@@ -4,6 +4,7 @@ import config
 import la
 
 const VELOCITY_THRESHOLD = 15.0
+const ZOOM_INPUT_FACTOR* = 0.5
 
 type Mouse* = object
   curr*: Vec2f
@@ -21,7 +22,7 @@ proc world*(camera: Camera, v: Vec2f): Vec2f =
   v / camera.scale
 
 proc update*(camera: var Camera, config: Config, dt: float, mouse: Mouse, image: PXImage, windowSize: Vec2f) =
-  if abs(camera.deltaScale) > 0.5:
+  if abs(camera.deltaScale) > 0.5 * ZOOM_INPUT_FACTOR:
     let p0 = (camera.scalePivot - (windowSize * 0.5)) / camera.scale
     camera.scale = max(camera.scale + camera.delta_scale * dt, config.min_scale)
     let p1 = (camera.scalePivot - (windowSize * 0.5)) / camera.scale

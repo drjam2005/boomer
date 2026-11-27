@@ -50,6 +50,7 @@ This will enable reloading the shaders with `Ctrl+R`. The shader files (`frag.gl
 | <kbd>f</kbd>                              | Toggle flashlight effect.                                     |
 | <kbd>Shift</kbd>                          | Hold to activate the flashlight effect.                       |
 | Drag with left mouse button               | Move the image around.                                        |
+| Drag with right mouse button              | Draw a stroke that stays visible until you exit Boomer.       |
 | Scroll wheel or <kbd>=</kbd>/<kbd>-</kbd> | Zoom in/out.                                                  |
 | <kbd>Shift</kbd> + Scroll wheel           | Change the radius of the active flashlight.                   |
 
